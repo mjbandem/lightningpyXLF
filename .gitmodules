@@ -1,0 +1,3 @@
+[submodule "xlfgen_mod"]
+	path = xlfgen_mod
+	url = https://github.com/bdlehmer/xlfgen_mod.git
