@@ -3,6 +3,12 @@ import numpy as np
 from scipy.integrate import trapezoid as trapz
 
 from .plaw import plaw_expcut, XrayPlawExpcut
+from scipy.interpolate import interp1d
+from xlfgen import XLFGen
+from xlfgen.xlfmod import *
+import numpy as np
+
+
 
 def gilbertson22_L2_10(stellar_model, stellar_params, sfh, sfh_params):
     '''Stellar-age parameterization of the X-ray luminosity.
@@ -63,6 +69,7 @@ def gilbertson22_L2_10(stellar_model, stellar_params, sfh, sfh_params):
         L_HMXB = np.array(L_HMXB).reshape(1,)
 
     return L_LMXB, L_HMXB
+
 
 
 class StellarPlaw(XrayPlawExpcut):
@@ -479,3 +486,109 @@ class StellarPlaw(XrayPlawExpcut):
             counts[:,i] = self.exposure[i] * (nu_max - nu_min) * countrate[:,i]
 
         return counts
+
+
+class XFIT():
+
+    def build_x_obj(self, agebins, redshift, xlf_lum):
+        if xlf_lum is not None:
+            x = XLFGen(ages=agebins, redshift=redshift, lgL = xlf_lum)
+
+        else:
+            x = XLFGen(ages=agebins, redshift=redshift)
+        return x
+
+
+    def build_agemet_grid(self, agebins, zmet, x):
+        metal = zmet/0.02
+        lgL=x.lgL
+        grid=SFHXLF(lgL,agebins,metal=metal,par=None)
+        XFITshape = interp1d(zmet, grid, axis =2, bounds_error=False, fill_value="extrapolate")
+
+        return XFITshape
+    
+    def build_XLF(self, x, sources):
+        # convert to model luminosity space
+        lgsources = np.log10(sources) - 38
+
+        centers = x.lgL
+        dlg = x.dlgL
+
+        # build edges from centers
+        edges = np.concatenate([
+            [centers[0] - dlg/2],
+            centers[:-1] + dlg/2,
+            [centers[-1] + dlg/2]
+        ])
+
+        # histogram
+        XLF, _ = np.histogram(lgsources, bins=edges)
+
+        return XLF, centers
+    import numpy as np
+
+    def build_Xcorr(self,lgL_grid, xlf_completeness, log_input=False):
+        """
+        Interpolate a completeness table onto the model luminosity grid.
+
+        Parameters
+        ----------
+        lgL_grid : array
+            Log10 luminosity grid used by the XLF model (e.g. self.lgL)
+
+        xlf_completeness : array
+            2-row array where:
+                row 0 = luminosities
+                row 1 = completeness corrections
+
+        log_input : bool
+            If False (default), luminosities are assumed linear (erg/s)
+            and converted to log10(L) - 38.
+
+        Returns
+        -------
+        Xcorr : array
+            Correction array on the same grid as lgL_grid
+        """
+
+        xlf_completeness = xlf_completeness
+        print(xlf_completeness.shape)
+
+        if xlf_completeness.shape[0] != 2:
+            raise ValueError("xlf_completeness must have shape (2, N)")
+
+        lum_input = xlf_completeness[0]
+        corr_input = xlf_completeness[1]
+
+        # Convert luminosity if needed
+        if not log_input:
+            lgL_input = np.log10(lum_input) - 38
+        else:
+            lgL_input = lum_input
+
+        # Sort input grid
+        order = np.argsort(lgL_input)
+        lgL_input = lgL_input[order]
+        corr_input = corr_input[order]
+
+        # Interpolate onto model grid
+        Xcorr = np.interp(
+            lgL_grid,
+            lgL_input,
+            corr_input,
+            left=0.0,
+            right=corr_input[-1]
+        )
+
+        return np.nan_to_num(Xcorr)
+
+    def init_XFIT(self, agebins, redshift, z, sources, xlf_lum):
+        x = self.build_x_obj(agebins, redshift, xlf_lum)
+        agemet_grid = self.build_agemet_grid(agebins, z, x)
+        XLF, lgL = self.build_XLF(x, sources)
+
+        return x, agemet_grid, XLF, lgL
+
+
+
+    

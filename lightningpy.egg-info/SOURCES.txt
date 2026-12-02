@@ -1,5 +1,6 @@
 .gitattributes
 .gitignore
+.gitmodules
 .readthedocs.yml
 LICENSE
 README.md

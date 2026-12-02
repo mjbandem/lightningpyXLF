@@ -37,7 +37,7 @@ from .sfh import PiecewiseConstSFH, DelayedExponentialSFH, SingleExponentialSFH
 from .stellar import PEGASEModel, PEGASEModelA24, PEGASEBurstA24, BPASSModel, BPASSModelA24, BPASSBurstA24
 from .dust import DL07Dust as DustModel # Move inside setup function where needed?
 from .agn import AGNModel # Move inside setup function where needed?
-from .xray import StellarPlaw, AGNPlaw, Qsosed
+from .xray import StellarPlaw, AGNPlaw, Qsosed, XFIT
 from .xray.absorption import Tbabs, Phabs
 from .attenuation.calzetti import CalzettiAtten, ModifiedCalzettiAtten
 from .get_filters import get_filters
@@ -207,6 +207,10 @@ class Lightning:
                  agn_polar_dust=False,
                  xray_mode=None,
                  xray_stellar_emission=None,
+                 xlf=None,
+                 xlf_lum=None,
+                 xlf_obs=None,
+                 xlf_completeness=None,
                  xray_agn_emission=None,
                  xray_absorption=None,
                  xray_wave_grid=(1e-6, 1e-1, 200),
@@ -363,6 +367,12 @@ class Lightning:
             #self.xray_mode = xray_mode
 
             #self.wave_grid_rest = np.concatenate((self.wave_grid_rest, self.xray_wave_grid_rest))
+        
+        if(xlf is not [None, 'None']):
+            self.xsources = xlf_obs
+            self.xlf_completeness = xlf_completeness
+            self.xlf_lum =xlf_lum
+
 
         self.wave_grid_obs = (1 + self.redshift) * self.wave_grid_rest
         self.nu_grid_rest = const.c.to(u.um / u.s).value / self.wave_grid_rest
@@ -470,6 +480,7 @@ class Lightning:
 
         # Set up X-ray emission
         allowed_xray_st_em = ['Stellar-Plaw', 'None', None]
+        allowed_XLF = ['XFIT', 'None', None]
         allowed_xray_agn_em = ['AGN-Plaw', 'QSOSED', 'None', None]
         allowed_xray_abs = ['tbabs', 'phabs', 'None', None]
         if xray_stellar_emission not in allowed_xray_st_em:
@@ -477,6 +488,11 @@ class Lightning:
             raise ValueError("X-ray stellar emission type '%s' not understood." % (xray_stellar_emission))
         else:
             self.xray_st_em_type = xray_stellar_emission
+        if xlf not in allowed_XLF:
+            print('Allowed XLF models are:', allowed_XLF)
+            raise ValueError("XLF type '%s' not understood." % (xlf))
+        else:
+            self.XLF_type = xlf
         if xray_agn_emission not in allowed_xray_agn_em:
             print('Allowed X-ray AGN emission models are:', allowed_xray_agn_em)
             raise ValueError("X-ray AGN emission type '%s' not understood." % (xray_agn_emission))
@@ -493,6 +509,8 @@ class Lightning:
         else:
             self.xray_abs_intr = None
             self.xray_abs_gal = None
+        if(self.XLF_type not in ['None', None]):
+            self._setup_XLF()
         if(self.xray_st_em_type not in ['None', None]):
             self._setup_xray_stellar(xray_arf, xray_exposure)
         else:
@@ -866,10 +884,10 @@ class Lightning:
         '''
         Initialize stellar X-ray emission model.
         '''
-
-        self.xray_stellar_em = StellarPlaw(self.filter_labels, xray_arf, xray_exposure,
-                                           self.redshift, lum_dist=self.DL,
-                                           wave_grid=self.xray_wave_grid_rest)
+        if(xray_stellar_emission == 'Stellar-Plaw'):
+            self.xray_stellar_em = StellarPlaw(self.filter_labels, xray_arf, xray_exposure,
+                                            self.redshift, lum_dist=self.DL,
+                                            wave_grid=self.xray_wave_grid_rest)
 
         # if (self.xray_em_type == 'Xray-Plaw'):
         #     self.xray_em = XrayPlaw(self.filter_labels, xray_arf, xray_exposure,
@@ -883,7 +901,37 @@ class Lightning:
         #     raise ValueError("X-ray emission type (%s) not understood." % (self.xray_em_type))
 
         # self.xray_abs = None
+        
+    def _setup_XLF(self):
 
+        if(self.XLF_type == 'XFIT'):
+
+            xf = XFIT()
+            print(self.ages, self.redshift, self.stars.Zmet, self.xsources)
+            self.x, self.agemet_grid, self.XLF, self.lgL = xf.init_XFIT(self.ages, np.asarray(self.redshift), self.stars.Zmet, self.xsources, self.xlf_lum)
+
+            # --- Handle luminosity correction / completeness ---
+
+            
+            
+            if self.xlf_completeness is not ['None', None]:
+                self.Xcorr = xf.build_Xcorr(self.lgL, self.xlf_completeness)
+            else:
+                Nbins = len(self.lgL)
+                Lmin = np.min(np.log10(self.xsources)-38)
+                lum_vals = self.lgL
+                self.Xcorr = np.ones(Nbins)
+                self.Xcorr[lum_vals < Lmin] = 0.0
+                
+            self._mstar_interp = interp1d(
+            self.stars.Zmet,
+            self.stars.mstar,
+            axis=1,                 # metallicity axis
+            bounds_error=False,
+            fill_value="extrapolate")
+        else:
+            print('null')
+    
     def _setup_xray_agn(self, xray_arf, xray_exposure):
         '''
         Initialize AGN X-ray emission model.
@@ -1410,6 +1458,84 @@ class Lightning:
 
         return lines_ext, lines
 
+    def L24(self, params, return_agebins=False):
+        '''Calculate the XLF model, optionally retaining each age-bin contribution.
+
+        Parameters
+        ----------
+        params : np.ndarray
+            Model parameters with shape ``(Nmodels, Nparams)`` or ``(Nparams,)``.
+        return_agebins : bool
+            If ``True``, also return the model separated by age bin. The returned
+            age-resolved array has shape ``(Nmodels, Nbins, Nages)`` and sums to
+            the overall model along its final axis.
+
+        Returns
+        -------
+        model : np.ndarray
+            Completeness-corrected XLF model with shape ``(Nmodels, Nbins)``.
+        Lx : np.ndarray or float
+            Integrated, uncorrected luminosity for each model, matching the
+            existing return value.
+        model_age : np.ndarray, optional
+            Completeness-corrected contribution from each age bin, returned only
+            when ``return_agebins=True``.
+        '''
+        if len(params.shape) == 1:
+            params = params.reshape(1, -1)
+
+        # Separate parameters
+        sfh_params, stellar_params, *_ = self._separate_params(params)
+
+        Nmodels = params.shape[0]
+        Nbins = len(self.lgL)
+
+        model = np.zeros((Nmodels, Nbins))
+
+        # Extract metallicity (adjust index if needed)
+        zmet = stellar_params[:, 0]
+
+        G = self.agemet_grid(zmet)        # (N_L, N_age, N_models)
+        G = np.transpose(G, (2, 0, 1))    # (N_models, N_L, N_age)
+
+        Mstar_Z = self._mstar_interp(zmet)
+
+        # Ensure correct orientation
+        if Mstar_Z.shape[0] != G.shape[0]:
+            Mstar_Z = Mstar_Z.T
+
+        M_age = (Mstar_Z * sfh_params) / 1e11  # (N_models, N_age)
+
+        model_age = G * M_age[:, None, :]               # (Nmodels, N_L, N_age)
+        model = np.sum(model_age, axis=2)               # (Nmodels, N_L)
+        Lx = np.sum((10**(self.lgL+38))*model)
+        model_age *= self.Xcorr[None, :, None]
+        model = np.sum(model_age, axis=2)
+
+        if return_agebins:
+            return model, Lx, model_age
+        return model, Lx
+
+
+
+    def Cstat(self, params, n=None):
+
+        if n is None:
+            n = self.XLF
+        m, Lx = self.L24(params)
+
+        term = np.where(
+            m <= 0,
+            0,
+            np.where(
+                n <= 0,
+                m,
+                m - n + n * np.log(n / m)
+            )
+        )
+
+        return 2 * np.sum(term, axis=1)
+    
     def get_xray_model_lnu(self, params):
         '''Construct the low-resolution X-ray SED model.
 
@@ -1683,10 +1809,18 @@ class Lightning:
             chi2_xray = np.nansum((counts_xray - self.xray_counts[None,:])**2 / total_unc2, axis=-1)
             chi2 += chi2_xray
 
+        elif (self.XLF_type == 'XFIT'):
+
+            cstat = self.Cstat(params)
+            chi2 += cstat
+
+
         if(negative):
             return 0.5 * chi2
         else:
             return -0.5 * chi2
+        
+        
 
 
     def get_model_log_prob(self, params, priors=None, negative=True, p_bound=np.inf):

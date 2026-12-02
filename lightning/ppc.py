@@ -82,7 +82,7 @@ def ppc(lgh, samples, logprob_samples, Nrep=1000, seed=None, counts_dist='gaussi
     chi2_rep = np.nansum((Lmod[:,~missingbands] - Lmod_perturbed[:,~missingbands])**2 / total_unc2[:,~missingbands], axis=-1)
 
     # Now we calculate the X-ray contribution to both kinds of chi2, if applicable.
-    if ((lgh.xray_stellar_em is not None) or (lgh.xray_agn_em is not None)):
+    if ((lgh.xray_stellar_em is not None) or (lgh.xray_agn_em is not None)): #or (lgh.XLF_type is not None)):
         xray_mask = np.array(['XRAY' in s for s in lgh.filter_labels])
         if (lgh.xray_mode == 'counts'):
             net_counts = lgh.xray_counts
@@ -101,6 +101,20 @@ def ppc(lgh, samples, logprob_samples, Nrep=1000, seed=None, counts_dist='gaussi
 
             xray_chi2_obs = np.nansum((net_counts[None,xray_mask] - counts_mod[:,xray_mask]) ** 2 / counts_total_unc2[:,xray_mask], axis=-1)
             xray_chi2_rep = np.nansum((counts_mod[:,xray_mask] - counts_perturbed[:,xray_mask]) ** 2 / counts_total_unc2[:,xray_mask], axis=-1)
+ #       elif (lgh.XLF_type == 'XFIT'):
+#
+ #           n_obs = lgh.XLF
+#
+ #           n_rep = rng.poisson(m)
+#
+ #           xray_chi2_obs = lgh.Cstat(
+  #              samples[sort,:][idcs,:],
+   #             n=n_obs
+    #        )
+#
+ #           xray_chi2_rep = lgh.Cstat(
+  #              samples[sort,:][idcs,:],
+   #        )
 
         else:
             Lmod_xray,_ = lgh.get_xray_model_lnu(samples[sort,:][idcs,:])
